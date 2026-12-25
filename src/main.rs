@@ -1,21 +1,19 @@
-//! Coding Challenges - Load Balancer
-//!
-//! - Challenge: <https://codingchallenges.fyi/challenges/challenge-load-balancer/>
-//! - Status: **meets requirements**
+//! Main entry point for `slb`
 
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use axum::{
-    Router,
-    body::Body,
-    extract::{Request, State},
-    response::Response,
-    routing::any,
+use http::{Method, StatusCode};
+use http_body_util::{BodyExt, Empty, Full, combinators::BoxBody};
+use hyper::{
+    Request, Response,
+    body::{Bytes, Incoming},
+    server::conn::http1,
+    service::service_fn,
 };
-use http::StatusCode;
+use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
 const TEST_BE_URLS: [&str; 3] = [
@@ -56,7 +54,7 @@ impl AppState {
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let state = init_app_state();
     let state_clone = state.clone();
 
@@ -76,19 +74,45 @@ async fn main() {
         }
     });
 
-    let app = Router::new()
-        .route("/", any(handle_forward))
-        .with_state(state);
+    println!("LB listening on port 3000");
+    let listener = TcpListener::bind("0.0.0.0:3000").await.unwrap();
 
-    println!("LB listening on port 80");
-    let listener = TcpListener::bind("0.0.0.0:80").await.unwrap();
-    axum::serve(listener, app).await.unwrap();
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let io = TokioIo::new(stream);
+        let state = state.clone();
+
+        tokio::task::spawn(async move {
+            let service = service_fn(move |req| {
+                let state = state.clone();
+                async move { Ok::<_, hyper::Error>(handle(&req, &state)) }
+            });
+            let conn = http1::Builder::new().serve_connection(io, service).await;
+            if let Err(e) = conn {
+                eprintln!("Error serving connection: {e:?}");
+            }
+        });
+    }
 }
 
-async fn handle_forward(
-    State(state): State<Arc<AppState>>,
-    req: Request,
-) -> Result<Response, StatusCode> {
+fn handle(
+    req: &Request<Incoming>,
+    state: &Arc<AppState>,
+) -> Response<BoxBody<Bytes, hyper::Error>> {
+    if let (&Method::GET, "/livez") = (req.method(), req.uri().path()) {
+        return Response::new(full("ok"));
+    }
+
+    match forward(req, state) {
+        Ok(resp) => resp,
+        Err(status) => resp_error(status),
+    }
+}
+
+fn forward(
+    req: &Request<Incoming>,
+    state: &Arc<AppState>,
+) -> Result<Response<BoxBody<Bytes, hyper::Error>>, StatusCode> {
     let be_uri = state
         .get_next_backend()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
@@ -108,11 +132,29 @@ async fn handle_forward(
         .into_parts();
 
     let body_bytes = body.read_to_vec().unwrap();
-    let mut resp = Response::new(Body::from(body_bytes));
+    let mut resp = Response::new(full(body_bytes));
     *resp.status_mut() = parts.status;
     *resp.headers_mut() = parts.headers;
 
     Ok(resp)
+}
+
+fn full<T: Into<Bytes>>(chunk: T) -> BoxBody<Bytes, hyper::Error> {
+    Full::new(chunk.into())
+        .map_err(|never| match never {})
+        .boxed()
+}
+
+fn empty() -> BoxBody<Bytes, hyper::Error> {
+    Empty::<Bytes>::new()
+        .map_err(|never| match never {})
+        .boxed()
+}
+
+fn resp_error(status: StatusCode) -> Response<BoxBody<Bytes, hyper::Error>> {
+    let mut resp = Response::new(empty());
+    *resp.status_mut() = status;
+    resp
 }
 
 fn check_health(url: &str) -> bool {
