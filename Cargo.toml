@@ -4,10 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-axum = "0.8.9"
 http = "1.6.0"
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros"] }
 ureq = "3.6.0"
+hyper = { version = "1", features = ["full"] }
+http-body-util = "0.1"
+hyper-util = { version = "0.1", features = ["full"] }
 
 [lints.rust]
 missing_docs = "warn"
