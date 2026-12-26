@@ -1,0 +1,14 @@
+port = 8000
+health_endpoint = "/livez"
+
+[[backends]]
+url = "http://localhost:8080"
+health_endpoint = "/"
+
+[[backends]]
+url = "http://localhost:8081"
+health_endpoint = "/"
+
+[[backends]]
+url = "http://localhost:8082"
+health_endpoint = "/"
