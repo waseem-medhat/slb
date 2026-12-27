@@ -1,6 +1,6 @@
 //! Main entry point for `slb`
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt, Empty, Full, combinators::BoxBody};
@@ -13,7 +13,7 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
-use slb::{config, state::State};
+use slb::{config, health::start_monitoring_health, state::State};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -22,24 +22,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         std::process::exit(1);
     };
     let config = config::read_config(&config_path)?;
-
-    let state = State::new(&config);
-    let state_clone = state.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(5));
-        let mut seq = 0;
-        loop {
-            interval.tick().await;
-            let be = &state_clone.backends[seq];
-            let health_url = format!("{}{}", be.url, be.health_endpoint);
-            let current_healthy = ureq::get(&health_url).call().is_ok();
-            let mut healthy_guard = be.healthy.lock().unwrap();
-            if current_healthy != *healthy_guard {
-                *healthy_guard = current_healthy;
-            }
-            seq = (seq + 1) % state_clone.backends.len();
-        }
-    });
+    let state = Arc::new(State::new(&config));
+    start_monitoring_health(state.clone());
 
     println!("LB listening on port {}", config.port);
     let listener = TcpListener::bind(("0.0.0.0", config.port)).await.unwrap();

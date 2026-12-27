@@ -1,7 +1,7 @@
 //! `slb` shared state
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Duration,
 };
 
@@ -16,7 +16,7 @@ pub struct Backend {
     pub health_endpoint: String,
 
     /// Current health status of the backend
-    pub healthy: Arc<Mutex<bool>>,
+    pub healthy: AtomicBool,
 }
 
 /// `slb` shared state
@@ -28,13 +28,13 @@ pub struct State {
     pub backends: Vec<Backend>,
 
     /// Sequence number used in round-robin
-    pub seq: Arc<Mutex<usize>>,
+    pub seq: AtomicUsize,
 }
 
 impl State {
-    /// Initialize a state struct based on the given config
+    /// Initializes a state struct based on the given config
     #[must_use]
-    pub fn new(config: &Config) -> Arc<State> {
+    pub fn new(config: &Config) -> Self {
         let req_agent_config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(5)))
             .build();
@@ -48,41 +48,35 @@ impl State {
                 Backend {
                     url: String::from(&be.url),
                     health_endpoint: String::from("/"),
-                    healthy: Arc::new(Mutex::new(healthy)),
+                    healthy: AtomicBool::new(healthy),
                 }
             })
             .collect();
 
-        Arc::new(State {
+        Self {
             req_agent: req_agent_config.into(),
-            seq: Arc::new(Mutex::new(0)),
+            seq: AtomicUsize::new(0),
             backends,
-        })
+        }
     }
 
     /// Picks the next backend to forward to
     ///
     /// Advances the round-robin sequence every time it's called, and returns `None` if all backends
     /// are unhealthy.
-    ///
-    /// # Panics
-    ///
-    /// The method `unwraps` the `MutexGuard`s on state (TODO: handle this better)
     #[must_use]
     pub fn get_next_backend(&self) -> Option<&str> {
-        let mut seq_guard = self.seq.lock().unwrap();
-        let mut seq = *seq_guard;
+        let seq = self.seq.load(Ordering::Relaxed);
 
-        for _ in 0..self.backends.len() {
-            let be = &self.backends[seq];
-            let healthy_guard = be.healthy.lock().unwrap();
-            seq = (seq + 1) % self.backends.len();
-            if *healthy_guard {
-                *seq_guard = seq;
-                return Some(&be.url);
+        (0..self.backends.len()).find_map(|i| {
+            let be_seq = (seq + i + 1) % self.backends.len();
+            let be = &self.backends[be_seq];
+            if be.healthy.load(Ordering::Relaxed) {
+                self.seq.store(be_seq, Ordering::Relaxed);
+                Some(be.url.as_str())
+            } else {
+                None
             }
-        }
-
-        None
+        })
     }
 }
