@@ -19,9 +19,16 @@ pub struct Backend {
     pub healthy: AtomicBool,
 }
 
+impl Backend {
+    /// Returns the full URL for the backend's health endpoint
+    pub fn health_url(&self) -> String {
+        format!("{}{}", self.url, self.health_endpoint)
+    }
+}
+
 /// `slb` shared state
 pub struct State {
-    /// Request agent that is used as a client for backends
+    /// Request agent used as a client for backends
     pub req_agent: ureq::Agent,
 
     /// Backends to forward requests to
@@ -42,14 +49,10 @@ impl State {
         let backends: Vec<Backend> = config
             .backends
             .iter()
-            .map(|be| {
-                let health_url = format!("{}{}", be.url, be.health_endpoint);
-                let healthy = ureq::get(&health_url).call().is_ok();
-                Backend {
-                    url: String::from(&be.url),
-                    health_endpoint: String::from("/"),
-                    healthy: AtomicBool::new(healthy),
-                }
+            .map(|be| Backend {
+                url: String::from(&be.url),
+                health_endpoint: String::from("/"),
+                healthy: AtomicBool::new(false),
             })
             .collect();
 
