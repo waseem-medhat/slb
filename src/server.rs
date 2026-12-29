@@ -14,7 +14,7 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
-use crate::state::State;
+use crate::{client, state::State};
 
 /// Server side of the load balancer
 pub struct Server {
@@ -56,7 +56,7 @@ impl Server {
             tokio::task::spawn(async move {
                 let service = service_fn(move |req| {
                     let state = state.clone();
-                    async move { Ok::<_, hyper::Error>(handle(&req, &state)) }
+                    async move { Ok::<_, hyper::Error>(handle(&req, &state).await) }
                 });
                 let conn = http1::Builder::new().serve_connection(io, service).await;
                 if let Err(e) = conn {
@@ -67,45 +67,48 @@ impl Server {
     }
 }
 
-fn handle(req: &Request<Incoming>, state: &Arc<State>) -> Response<BoxBody<Bytes, hyper::Error>> {
+async fn handle(
+    req: &Request<Incoming>,
+    state: &Arc<State>,
+) -> Response<BoxBody<Bytes, hyper::Error>> {
     if let (&Method::GET, "/livez") = (req.method(), req.uri().path()) {
         return Response::new(full("ok"));
     }
 
-    match forward(req, state) {
+    match forward(req, state).await {
         Ok(resp) => resp,
         Err(status) => resp_error(status),
     }
 }
 
-fn forward(
+async fn forward(
     req: &Request<Incoming>,
     state: &Arc<State>,
 ) -> Result<Response<BoxBody<Bytes, hyper::Error>>, StatusCode> {
-    let be_uri = state
+    let be_uri: hyper::Uri = state
         .get_next_backend()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-
-    println!("Forwarding request to {be_uri}");
-
-    let fw_req = http::Request::builder()
-        .method(req.method())
-        .uri(be_uri)
-        .body(())
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+        .parse()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let (parts, mut body) = state
-        .req_agent
-        .run(fw_req)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .into_parts();
+    let authority = be_uri
+        .authority()
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let body_bytes = body.read_to_vec().unwrap();
-    let mut resp = Response::new(full(body_bytes));
-    *resp.status_mut() = parts.status;
-    *resp.headers_mut() = parts.headers;
+    let fw_req = hyper::Request::builder()
+        .method(req.method())
+        .uri(req.uri())
+        .header(hyper::header::HOST, authority.to_string())
+        .body(req.body())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    Ok(resp)
+    println!("Forwarding request to {be_uri}");
+    let res = client::send_request(&fw_req).await.map_err(|e| {
+        eprintln!("Error sending request: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok(Response::new(full(res)))
 }
 
 fn full<T: Into<Bytes>>(chunk: T) -> BoxBody<Bytes, hyper::Error> {
