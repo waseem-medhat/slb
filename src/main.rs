@@ -1,6 +1,7 @@
 //! Main entry point for `slb`
 
 use anyhow::Context;
+
 use slb::{config, health::start_monitoring_health, server::Server, state::State};
 
 #[tokio::main]
