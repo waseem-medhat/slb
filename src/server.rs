@@ -75,7 +75,7 @@ async fn handle(
         return Ok(Response::new(full("ok")));
     }
 
-    let Some(be_url) = state.get_next_backend() else {
+    let Some(be_url) = state.get_next_backend_url() else {
         return Ok(resp_error(StatusCode::SERVICE_UNAVAILABLE));
     };
 
