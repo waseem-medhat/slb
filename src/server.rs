@@ -56,7 +56,7 @@ impl Server {
             tokio::task::spawn(async move {
                 let service = service_fn(move |req| {
                     let state = state.clone();
-                    async move { Ok::<_, hyper::Error>(handle(&req, &state).await) }
+                    async move { Ok::<_, hyper::Error>(handle(req, &state).await) }
                 });
                 let conn = http1::Builder::new().serve_connection(io, service).await;
                 if let Err(e) = conn {
@@ -68,7 +68,7 @@ impl Server {
 }
 
 async fn handle(
-    req: &Request<Incoming>,
+    req: Request<Incoming>,
     state: &Arc<State>,
 ) -> Response<BoxBody<Bytes, hyper::Error>> {
     if let (&Method::GET, "/livez") = (req.method(), req.uri().path()) {
@@ -82,7 +82,7 @@ async fn handle(
 }
 
 async fn forward(
-    req: &Request<Incoming>,
+    req: Request<Incoming>,
     state: &Arc<State>,
 ) -> Result<Response<BoxBody<Bytes, hyper::Error>>, StatusCode> {
     let be_uri: hyper::Uri = state
@@ -99,16 +99,16 @@ async fn forward(
         .method(req.method())
         .uri(req.uri())
         .header(hyper::header::HOST, authority.to_string())
-        .body(req.body())
+        .body(req.into_body())
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     println!("Forwarding request to {be_uri}");
-    let res = client::send_request(&fw_req).await.map_err(|e| {
+    let res = client::send_request(fw_req).await.map_err(|e| {
         eprintln!("Error sending request: {e}");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
 
-    Ok(Response::new(full(res)))
+    Ok(res.map(BodyExt::boxed))
 }
 
 fn full<T: Into<Bytes>>(chunk: T) -> BoxBody<Bytes, hyper::Error> {
@@ -117,14 +117,11 @@ fn full<T: Into<Bytes>>(chunk: T) -> BoxBody<Bytes, hyper::Error> {
         .boxed()
 }
 
-fn empty() -> BoxBody<Bytes, hyper::Error> {
-    Empty::<Bytes>::new()
-        .map_err(|never| match never {})
-        .boxed()
-}
-
 fn resp_error(status: StatusCode) -> Response<BoxBody<Bytes, hyper::Error>> {
-    let mut resp = Response::new(empty());
+    let empty = Empty::<Bytes>::new()
+        .map_err(|never| match never {})
+        .boxed();
+    let mut resp = Response::new(empty);
     *resp.status_mut() = status;
     resp
 }
