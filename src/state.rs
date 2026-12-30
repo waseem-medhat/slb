@@ -1,9 +1,6 @@
 //! `slb` shared state
 
-use std::{
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-    time::Duration,
-};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::config::Config;
 
@@ -28,9 +25,6 @@ impl Backend {
 
 /// `slb` shared state
 pub struct State {
-    /// Request agent used as a client for backends
-    pub req_agent: ureq::Agent,
-
     /// Backends to forward requests to
     pub backends: Vec<Backend>,
 
@@ -42,10 +36,6 @@ impl State {
     /// Initializes a state struct based on the given config
     #[must_use]
     pub fn new(config: &Config) -> Self {
-        let req_agent_config = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(5)))
-            .build();
-
         let backends: Vec<Backend> = config
             .backends
             .iter()
@@ -57,7 +47,6 @@ impl State {
             .collect();
 
         Self {
-            req_agent: req_agent_config.into(),
             seq: AtomicUsize::new(0),
             backends,
         }

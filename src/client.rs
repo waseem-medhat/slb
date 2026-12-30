@@ -1,9 +1,9 @@
 //! Client logic
 
 use anyhow::{Context, anyhow};
-use http_body_util::{BodyExt, Empty};
-use hyper::Request;
-use hyper::body::{Bytes, Incoming};
+use http_body_util::Empty;
+use hyper::body::{Body, Bytes, Incoming};
+use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 
@@ -14,7 +14,11 @@ use tokio::net::TcpStream;
 /// - Malformed URL
 /// - TCP connection issues
 /// - Streaming issues
-pub async fn send_request(req: &hyper::Request<&Incoming>) -> anyhow::Result<Vec<u8>> {
+pub async fn send_request<B>(req: Request<B>) -> anyhow::Result<Response<Incoming>>
+where
+    B: Body<Data = Bytes> + Send + Sync + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     let url: hyper::Uri = req
         .headers()
         .get("host")
@@ -38,20 +42,34 @@ pub async fn send_request(req: &hyper::Request<&Incoming>) -> anyhow::Result<Vec
         }
     });
 
-    let req = Request::builder()
-        .uri(req.uri())
-        .header(hyper::header::HOST, host)
-        // TODO: look into how to handle body
-        .body(Empty::<Bytes>::new())?;
+    let res = sender.send_request(req).await?;
+    Ok(res)
+}
 
-    let mut res = sender.send_request(req).await?;
-    let mut res_bytes = vec![];
-    while let Some(next) = res.frame().await {
-        let frame = next?;
-        if let Some(chunk) = frame.data_ref() {
-            res_bytes.extend_from_slice(chunk);
-        }
+/// Builds a `GET` request from the given URL
+///
+/// # Errors
+///
+/// - Malformed URL
+pub fn get_req_from_url(url: &str) -> anyhow::Result<Request<Empty<Bytes>>> {
+    let uri: hyper::Uri = url.parse().context("couldn't parse url")?;
+    let authority = uri.authority().ok_or(anyhow!("url must have authority"))?;
+
+    Request::builder()
+        .uri(uri.path())
+        .header(hyper::header::HOST, authority.to_string())
+        .body(Empty::<Bytes>::new())
+        .context("couldn't build request")
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn url_with_port() {
+        let req = get_req_from_url("http://localhost:8000").unwrap();
+        assert_eq!(req.uri(), "/");
+        assert_eq!(req.headers().get("host").unwrap(), "localhost:8000");
     }
-
-    Ok(res_bytes)
 }
