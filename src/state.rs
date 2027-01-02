@@ -58,14 +58,30 @@ impl State {
     /// are unhealthy.
     #[must_use]
     pub fn get_next_backend_url(&self) -> Option<&str> {
-        let seq = self.seq.load(Ordering::Relaxed);
+        let mut next_be_url = None;
 
+        let _ = self
+            .seq
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |seq| {
+                match self.first_healthy_idx(seq) {
+                    None => None,
+                    Some(be_seq) => {
+                        next_be_url = Some(self.backends[be_seq].url.as_str());
+                        Some((be_seq + 1) % self.backends.len())
+                    }
+                }
+            });
+
+        next_be_url
+    }
+
+    /// Finds the index of the first healthy backend starting from `seq`
+    fn first_healthy_idx(&self, seq: usize) -> Option<usize> {
         (0..self.backends.len()).find_map(|i| {
             let be_seq = (seq + i) % self.backends.len();
             let be = &self.backends[be_seq];
             if be.healthy.load(Ordering::Relaxed) {
-                self.seq.store(be_seq + 1, Ordering::Relaxed);
-                Some(be.url.as_str())
+                Some(be_seq)
             } else {
                 None
             }
@@ -186,5 +202,25 @@ mod test {
                 (String::from("http://localhost:8004"), 10000),
             ])
         );
+    }
+
+    #[test]
+    fn first_healthy() {
+        let state = sample_state();
+        assert_eq!(state.first_healthy_idx(0), Some(0));
+    }
+
+    #[test]
+    fn first_healthy_after_unhealthy() {
+        let state = sample_state();
+        assert_eq!(state.first_healthy_idx(2), Some(3));
+    }
+
+    #[test]
+    fn first_healthy_wraps_around() {
+        let mut state = sample_state();
+        // remove the last one so that it's: healthy, healthy, unhealthy
+        state.backends.remove(3);
+        assert_eq!(state.first_healthy_idx(2), Some(0));
     }
 }
